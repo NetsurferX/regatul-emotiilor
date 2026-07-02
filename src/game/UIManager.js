@@ -162,6 +162,11 @@ export class UIManager {
    * Afișează notification (top center)
    */
   showNotification(text, color = 0x4caf50, duration = 2000) {
+    // Play success sound for positive notifications
+    if (color === 0x4caf50 && this.scene.soundManager) {
+      this.scene.soundManager.playSuccessSound();
+    }
+
     const notification = this.scene.add.text(640, 50, text, {
       fontSize: '18px',
       fontStyle: 'bold',

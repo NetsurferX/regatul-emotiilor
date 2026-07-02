@@ -1,12 +1,30 @@
 import Phaser from 'phaser';
 import { EmotionManager, EMOTIONS } from '../game/EmotionManager.js';
 import { UIManager } from '../game/UIManager.js';
+import { AnimationManager } from '../game/AnimationManager.js';
+import { QuestManager } from '../game/QuestManager.js';
+import { QuestUI } from '../game/QuestUI.js';
+import { NPCManager } from '../game/NPCManager.js';
+import { SaveManager } from '../game/SaveManager.js';
+import { SaveUI } from '../game/SaveUI.js';
+import { MiniGameManager } from '../game/MiniGameManager.js';
+import { MiniGameUI } from '../game/MiniGameUI.js';
+import { SoundManager } from '../game/SoundManager.js';
 
 export class WorldScene extends Phaser.Scene {
   constructor() {
     super('WorldScene');
     this.emotionManager = null;
     this.uiManager = null;
+    this.animationManager = null;
+    this.questManager = null;
+    this.questUI = null;
+    this.npcManager = null;
+    this.saveManager = null;
+    this.saveUI = null;
+    this.miniGameManager = null;
+    this.miniGameUI = null;
+    this.soundManager = null;
   }
 
   create() {
@@ -18,6 +36,24 @@ export class WorldScene extends Phaser.Scene {
     // Initialize managers
     this.emotionManager = new EmotionManager(this);
     this.uiManager = new UIManager(this);
+    this.questManager = new QuestManager(this, this.emotionManager);
+    this.questUI = new QuestUI(this, this.uiManager);
+    this.npcManager = new NPCManager(this);
+    this.saveManager = new SaveManager(this);
+    this.saveUI = new SaveUI(this, this.uiManager);
+    this.miniGameManager = new MiniGameManager(this);
+    this.miniGameUI = new MiniGameUI(this);
+    this.soundManager = new SoundManager(this);
+    
+    // Try to load existing save
+    const loadedSave = this.saveManager.loadGame();
+    
+    // Store eli reference early for animation manager
+    this.eli = null;
+    
+    // Auto-save timer
+    this.autoSaveTimer = 0;
+    this.autoSaveInterval = 30000; // 30 seconds
 
     // 🐘 Eli - personaj principal
     this.eli = this.add.graphics();
@@ -35,8 +71,32 @@ export class WorldScene extends Phaser.Scene {
 
     this.eliContainer.add([this.eliBody, this.leftEye, this.rightEye, this.mouth]);
 
+    // Store reference for animation manager
+    this.eli = this.eliContainer;
+
+    // Initialize animation manager
+    this.animationManager = new AnimationManager(this, this.eli, this.emotionManager);
+
     // Create HUD
     this.uiManager.createHUD(this.emotionManager, this.eliContainer);
+
+    // Start idle animation
+    this.animationManager.playEmotionIdleAnimation();
+
+    // Create quest panel
+    this.questUI.createQuestPanel();
+
+    // Create NPCs
+    this.npcManager.createNPCs();
+
+    // Create mini-games UI
+    this.miniGameUI.createMiniGameButton();
+
+    // Apply loaded save if exists
+    if (loadedSave) {
+      this.saveManager.applyLoadedState(loadedSave);
+      this.saveUI.showLoadNotification();
+    }
 
     // Create emotion zones - Interactive rectangles
     this.zones = {
@@ -48,8 +108,15 @@ export class WorldScene extends Phaser.Scene {
 
     // Keyboard input
     this.cursors = this.input.keyboard.createCursorKeys();
+    this.wasd = this.input.keyboard.addKeys({
+      up: Phaser.Input.Keyboard.KeyCodes.W,
+      down: Phaser.Input.Keyboard.KeyCodes.X,
+      left: Phaser.Input.Keyboard.KeyCodes.A,
+      right: Phaser.Input.Keyboard.KeyCodes.D
+    });
 
     // Welcome message
+    this.soundManager.playGameStartSound();
     setTimeout(() => {
       this.uiManager.showDialogue(
         'Salut! Sunt Eli! 🐘\nMută-mă pentru a schimba emoția!',
@@ -58,7 +125,22 @@ export class WorldScene extends Phaser.Scene {
       );
     }, 500);
 
-    console.log('🌍 WorldScene - Emotion System Active!');
+    // Keyboard shortcuts
+    this.input.keyboard.on('keydown-S', () => {
+      this.saveManager.saveCurrentGame();
+      this.saveUI.showSaveNotification();
+      this.soundManager.playClickSound();
+    });
+
+    this.input.keyboard.on('keydown-L', () => {
+      this.saveUI.showGameStats();
+      this.soundManager.playClickSound();
+    });
+
+    // Start background music
+    this.soundManager.startBackgroundMusic('world');
+
+    console.log('🌍 WorldScene - Complete! Press S to save, L for stats, 🎮 for mini-games');
   }
 
   /**
@@ -103,8 +185,9 @@ export class WorldScene extends Phaser.Scene {
    * Determina zona în care se află Eli
    */
   checkZoneCollision() {
-    const eliX = this.eliContainer.x;
-    const eliY = this.eliContainer.y;
+    const eliX = this.eli.x;
+    const eliY = this.eli.y;
+    let previousEmotion = this.emotionManager.emotion.key;
 
     for (const [zoneName, zoneObj] of Object.entries(this.zones)) {
       const zone = zoneObj.zone;
@@ -115,6 +198,27 @@ export class WorldScene extends Phaser.Scene {
 
       if (distance < 80) {
         this.emotionManager.applyZoneEffect(zoneName);
+        
+        // If emotion changed, play reaction animation
+        if (previousEmotion !== this.emotionManager.emotion.key) {
+          const fromColor = EMOTIONS[previousEmotion].color;
+          const toColor = this.emotionManager.emotion.color;
+          
+          // Play emotion sound
+          this.soundManager.playEmotionSound(this.emotionManager.emotion.key);
+          
+          // Smooth color transition
+          this.animationManager.playEmotionTransition(fromColor, toColor);
+          
+          // Reaction animation
+          this.animationManager.playEmotionReaction();
+          
+          // Update idle animation for new emotion
+          setTimeout(() => {
+            this.animationManager.playEmotionIdleAnimation();
+          }, 400);
+        }
+        
         this.uiManager.showNotification(
           `${this.emotionManager.emotion.emoji} ${this.emotionManager.emotion.name}!`,
           this.emotionManager.emotion.color
@@ -190,24 +294,64 @@ export class WorldScene extends Phaser.Scene {
 
   update() {
     const speed = 4;
+    let isMovingThisFrame = false;
 
-    // Movement
-    if (this.cursors.left.isDown) {
-      this.eliContainer.x -= speed;
+    // Keyboard movement (Arrow keys + WASD)
+    if (this.cursors.left.isDown || this.wasd.left.isDown) {
+      this.eli.x -= speed;
+      isMovingThisFrame = true;
     }
-    if (this.cursors.right.isDown) {
-      this.eliContainer.x += speed;
+    if (this.cursors.right.isDown || this.wasd.right.isDown) {
+      this.eli.x += speed;
+      isMovingThisFrame = true;
     }
-    if (this.cursors.up.isDown) {
-      this.eliContainer.y -= speed;
+    if (this.cursors.up.isDown || this.wasd.up.isDown) {
+      this.eli.y -= speed;
+      isMovingThisFrame = true;
     }
-    if (this.cursors.down.isDown) {
-      this.eliContainer.y += speed;
+    if (this.cursors.down.isDown || this.wasd.down.isDown) {
+      this.eli.y += speed;
+      isMovingThisFrame = true;
+    }
+
+    // Mouse click to move towards cursor
+    if (this.input.activePointer.isDown) {
+      const pointerX = this.input.activePointer.x;
+      const pointerY = this.input.activePointer.y;
+      
+      // Don't move if clicking on UI
+      if (pointerY > 120) {
+        const dx = pointerX - this.eli.x;
+        const dy = pointerY - this.eli.y;
+        const distance = Math.sqrt(dx * dx + dy * dy);
+
+        if (distance > 10) {
+          const moveX = (dx / distance) * speed;
+          const moveY = (dy / distance) * speed;
+
+          this.eli.x += moveX;
+          this.eli.y += moveY;
+          isMovingThisFrame = true;
+        }
+      }
+    }
+
+    // Play walk animation if moving
+    if (isMovingThisFrame && !this.animationManager.isMoving) {
+      this.animationManager.playWalkAnimation();
+    } else if (!isMovingThisFrame && this.animationManager.isMoving) {
+      this.animationManager.playEmotionIdleAnimation();
     }
 
     // Boundaries
-    this.eliContainer.x = Phaser.Math.Clamp(this.eliContainer.x, 80, 1200);
-    this.eliContainer.y = Phaser.Math.Clamp(this.eliContainer.y, 80, 650);
+    this.eli.x = Phaser.Math.Clamp(this.eli.x, 80, 1200);
+    this.eli.y = Phaser.Math.Clamp(this.eli.y, 80, 650);
+
+    // Update quest progress
+    this.questManager.updateQuestProgress();
+
+    // Check NPC proximity
+    this.npcManager.checkNPCProximity(this.eli.x, this.eli.y);
 
     // Update stats
     this.emotionManager.updateStats(this.sys.game.loop.deltaTime);
@@ -217,9 +361,17 @@ export class WorldScene extends Phaser.Scene {
 
     // Update UI
     this.uiManager.updateHUD(this.emotionManager);
+    this.questUI.updateQuestPanel();
     
     // Update Eli's expression
     this.updateEliExpression();
+
+    // Auto-save every 30 seconds
+    this.autoSaveTimer += this.sys.game.loop.deltaTime;
+    if (this.autoSaveTimer >= this.autoSaveInterval) {
+      this.saveManager.saveCurrentGame();
+      this.autoSaveTimer = 0;
+    }
   }
 
   shutdown() {
